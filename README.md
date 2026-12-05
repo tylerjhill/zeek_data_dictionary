@@ -1,31 +1,13 @@
-# Zeek Log Interactive Data Dictionary
+# Zeek Log Dictionary
 
-An interactive data dictionary for [Zeek](https://zeek.org/) logs, designed to help analysts, engineers, and threat hunters understand the structure, relationships, and pivot points within Zeek's powerful telemetry.
+An interactive dictionary for [Zeek](https://zeek.org/) logs. It maps how the logs join, and it pulls the example records published in the current [Book of Zeek](https://docs.zeek.org/en/current/reference/logs/index.html).
 
-<img width="1681" height="924" alt="Screenshot 2025-08-06 at 4 31 43 PM" src="https://github.com/user-attachments/assets/04e79e07-5250-4a55-be0b-1160b015cec1" />
+## What you can do
 
----
+- Browse every core log, its fields, and the logs it can join.
+- Arm a pivot (`uid`, file id, hostname, hash, certificate, endpoints) and watch the graph keep only that neighborhood.
+- Walk the pivot. The selection moves log to log, and the dock writes a `zeek-cut` query you can copy.
+- Open the wire. It fetches the current Book of Zeek pages from docs.zeek.org, pulls the JSON examples out of them, and lets you pivot on a real uid, file id, or host. One hop follows a file id back to the connection that carried it.
+- Search with `/`, jump with `Ctrl/Cmd-K`, and keep the console in dark mode. Light mode is one click away.
 
-## 🔍 Overview
-
-Zeek generates rich, structured logs that provide deep insight into network activity — but working with them at scale can be daunting. This project delivers an **interactive data dictionary** that:
-
-- Describes each Zeek log type, its fields, and field-level details (type, description, example values, etc.)
-- Maps **relationships across logs** using shared identifiers and pivot keys (`uid`, `id.orig_h`, `id.resp_h`, etc.)
-- Visualizes the **log hierarchy** and common pivot paths to accelerate investigations
-- Enables quick lookup, cross-referencing, and exploration of logs in an intuitive UI
-
-This tool is designed to reduce the learning curve and maximize the value of Zeek logs in security operations and data engineering workflows.
-
----
-
-## ✨ Features
-
-- 📖 Field-by-field descriptions of core Zeek logs (`conn.log`, `http.log`, `dns.log`, `ssl.log`, etc.)
-- 🔗 Relationship maps across logs based on shared identifiers and keys
-- 🧭 Pivot point identification to trace activity across logs
-- 🌐 Interactive UI for exploring log structures and navigating across entries
-- 📦 Easily extendable to support custom or derived Zeek logs
-
-
-
+Dark mode is the default.

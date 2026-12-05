@@ -18,11 +18,13 @@ interface CorrelationExample {
 interface CorrelationExamplesProps {
   logType: ZeekLogType | null;
   allLogTypes: ZeekLogType[];
+  onArmUid?: () => void;
 }
 
 export const CorrelationExamples: React.FC<CorrelationExamplesProps> = ({
   logType,
-  allLogTypes
+  allLogTypes,
+  onArmUid,
 }) => {
   const [selectedExample, setSelectedExample] = useState<number>(0);
   const [copiedQuery, setCopiedQuery] = useState<string | null>(null);
@@ -31,11 +33,11 @@ export const CorrelationExamples: React.FC<CorrelationExamplesProps> = ({
     return (
       <div className="h-full flex items-center justify-center p-6">
         <div className="text-center">
-          <BookOpen className="w-16 h-16 text-slate-400 mx-auto mb-4" />
-          <h3 className="text-lg font-medium text-slate-300 mb-2">
+          <BookOpen className="w-16 h-16 nx-muted mx-auto mb-4" />
+          <h3 className="text-lg font-medium text-[var(--text-dim)] mb-2">
             Correlation Examples
           </h3>
-          <p className="text-sm text-slate-400">
+          <p className="text-sm nx-muted">
             Select a log type to see practical correlation examples
           </p>
         </div>
@@ -240,7 +242,7 @@ export const CorrelationExamples: React.FC<CorrelationExamplesProps> = ({
   return (
     <div className="h-full flex flex-col">
       {/* Header */}
-      <div className="p-6 border-b border-slate-700">
+      <div className="p-6 border-b border-[var(--line)]">
         <div className="flex items-center space-x-3 mb-4">
           <div 
             className="p-3 rounded-xl"
@@ -252,19 +254,24 @@ export const CorrelationExamples: React.FC<CorrelationExamplesProps> = ({
             />
           </div>
           <div>
-            <h2 className="text-xl font-bold text-slate-100">Correlation Examples</h2>
-            <p className="text-sm text-slate-400">{logType.name} • {examples.length} scenarios</p>
+            <h2 className="text-xl font-bold text-[var(--text)]">Correlation Examples</h2>
+            <p className="text-sm nx-muted">{logType.name} • {examples.length} scenarios</p>
           </div>
         </div>
         
-        <p className="text-slate-300 text-sm">
-          Practical examples showing how to correlate <span className="font-semibold" style={{ color: logType.color }}>{logType.name}</span> events 
-          with other log types for effective threat hunting and incident response.
+        <p className="text-sm nx-dim">
+          Practical examples showing how to correlate <span className="font-semibold" style={{ color: logType.color }}>{logType.name}</span> events
+          with other log types for threat hunting.
         </p>
+        {onArmUid && logType.fields.some(field => field.name === 'uid') && (
+          <button type="button" className="nx-btn is-on mt-3" onClick={onArmUid}>
+            Arm the uid pivot
+          </button>
+        )}
       </div>
 
       {/* Example Selector */}
-      <div className="p-6 border-b border-slate-700">
+      <div className="p-6 border-b border-[var(--line)]">
         <div className="flex flex-wrap gap-2">
           {examples.map((example, index) => (
             <button
@@ -272,10 +279,7 @@ export const CorrelationExamples: React.FC<CorrelationExamplesProps> = ({
               onClick={() => setSelectedExample(index)}
               className={`
                 px-3 py-2 rounded-lg text-sm font-medium transition-all
-                ${selectedExample === index
-                  ? 'bg-blue-500/20 text-blue-400 border border-blue-500/30'
-                  : 'bg-slate-800 text-slate-400 border border-slate-700 hover:border-slate-600 hover:text-slate-300'
-                }
+                ${selectedExample === index ? 'nx-chip is-on' : 'nx-chip'}
               `}
             >
               {example.title}
@@ -297,22 +301,22 @@ export const CorrelationExamples: React.FC<CorrelationExamplesProps> = ({
               className="space-y-6"
             >
               {/* Scenario Description */}
-              <div className="bg-slate-800/50 backdrop-blur rounded-xl border border-slate-700 p-4">
+              <div className="nx-card p-4">
                 <div className="flex items-center space-x-2 mb-3">
                   <BookOpen className="w-5 h-5 text-blue-400" />
-                  <h3 className="font-semibold text-slate-100">Scenario</h3>
+                  <h3 className="font-semibold text-[var(--text)]">Scenario</h3>
                   <span className="text-xs bg-blue-500/20 text-blue-400 px-2 py-1 rounded-full border border-blue-500/30">
                     {examples[selectedExample].useCase}
                   </span>
                 </div>
-                <p className="text-slate-300 text-sm leading-relaxed">
+                <p className="text-[var(--text-dim)] text-sm leading-relaxed">
                   {examples[selectedExample].scenario}
                 </p>
               </div>
 
               {/* Investigation Steps */}
               <div className="space-y-4">
-                <h3 className="font-semibold text-slate-100 flex items-center space-x-2">
+                <h3 className="font-semibold text-[var(--text)] flex items-center space-x-2">
                   <Code className="w-5 h-5 text-green-400" />
                   <span>Investigation Steps</span>
                 </h3>
@@ -323,7 +327,7 @@ export const CorrelationExamples: React.FC<CorrelationExamplesProps> = ({
                     initial={{ opacity: 0, x: -20 }}
                     animate={{ opacity: 1, x: 0 }}
                     transition={{ duration: 0.2, delay: stepIndex * 0.1 }}
-                    className="bg-slate-800/50 backdrop-blur rounded-xl border border-slate-700 overflow-hidden"
+                    className="nx-card overflow-hidden"
                   >
                     <div className="p-4">
                       <div className="flex items-center space-x-3 mb-3">
@@ -331,7 +335,7 @@ export const CorrelationExamples: React.FC<CorrelationExamplesProps> = ({
                           {stepIndex + 1}
                         </div>
                         <div className="flex-1">
-                          <p className="text-sm text-slate-300 font-medium">
+                          <p className="text-sm text-[var(--text-dim)] font-medium">
                             {step.description}
                           </p>
                         </div>
@@ -340,18 +344,18 @@ export const CorrelationExamples: React.FC<CorrelationExamplesProps> = ({
                             className="w-3 h-3 rounded-full"
                             style={{ backgroundColor: getLogColor(step.targetLog) }}
                           />
-                          <span className="text-xs text-slate-400">
+                          <span className="text-xs nx-muted">
                             {step.targetLog}.log
                           </span>
                         </div>
                       </div>
 
-                      <div className="bg-slate-900/50 rounded-lg p-3 border border-slate-700">
+                      <div className="nx-code">
                         <div className="flex items-center justify-between mb-2">
-                          <span className="text-xs text-slate-400 font-mono">Command:</span>
+                          <span className="text-xs nx-muted font-mono">Command:</span>
                           <button
                             onClick={() => copyToClipboard(step.query)}
-                            className="p-1 text-slate-400 hover:text-slate-300 transition-colors"
+                            className="p-1 nx-muted hover:text-[var(--text-dim)] transition-colors"
                             title="Copy command"
                           >
                             {copiedQuery === step.query ? (
@@ -361,7 +365,7 @@ export const CorrelationExamples: React.FC<CorrelationExamplesProps> = ({
                             )}
                           </button>
                         </div>
-                        <code className="text-sm text-slate-100 font-mono break-all">
+                        <code className="text-sm text-[var(--text)] font-mono break-all">
                           {step.query}
                         </code>
                       </div>
@@ -369,7 +373,7 @@ export const CorrelationExamples: React.FC<CorrelationExamplesProps> = ({
 
                     {stepIndex < examples[selectedExample].steps.length - 1 && (
                       <div className="flex justify-center py-2">
-                        <ArrowRight className="w-4 h-4 text-slate-500" />
+                        <ArrowRight className="w-4 h-4 nx-muted" />
                       </div>
                     )}
                   </motion.div>
@@ -381,9 +385,9 @@ export const CorrelationExamples: React.FC<CorrelationExamplesProps> = ({
       </div>
 
       {/* Tips Footer */}
-      <div className="p-6 border-t border-slate-700 bg-slate-800/30">
-        <h4 className="text-sm font-medium text-slate-200 mb-3">Pro Tips</h4>
-        <div className="space-y-2 text-xs text-slate-400">
+      <div className="p-6 border-t border-[var(--line)] bg-[var(--bg-3)]">
+        <h4 className="text-sm font-medium text-[var(--text)] mb-3">Pro Tips</h4>
+        <div className="space-y-2 text-xs nx-muted">
           <div className="flex items-center space-x-2">
             <div className="w-2 h-2 bg-blue-400 rounded-full" />
             <span>Always start with connection UIDs for the most reliable correlation</span>
