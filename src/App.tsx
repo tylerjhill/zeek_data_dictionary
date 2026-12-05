@@ -1,6 +1,6 @@
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
-import { zeekLogs, categories } from './data/zeekLogs';
+import { categories, zeekLogs } from './data/zeekLogs';
 import { GraphVisualization } from './components/GraphVisualization';
 import { LogTypeCard } from './components/LogTypeCard';
 import { FieldDetails } from './components/FieldDetails';
@@ -8,311 +8,464 @@ import { PivotPanel } from './components/PivotPanel';
 import { CorrelationExamples } from './components/CorrelationExamples';
 import { CategoryFilter } from './components/CategoryFilter';
 import { SearchBar } from './components/SearchBar';
-import { Database, Github, ExternalLink, Menu, X, Link2, Lightbulb, FileText } from 'lucide-react';
+import { CommandPalette } from './components/CommandPalette';
+import { LiveFeed } from './components/LiveFeed';
+import { PivotDock } from './components/PivotDock';
+import {
+  ArmedPivot,
+  CORE_LOG_IDS,
+  familyMeta,
+  fieldFamily,
+  logsInFamily,
+  orderLogIds,
+  pivotQuery,
+  PivotKey,
+} from './lib/pivots';
+import { expandChain, LiveToken } from './lib/liveLogs';
+import { useTheme } from './lib/useTheme';
+import { useZeekWire } from './lib/useZeekWire';
+import { ExternalLink, FileText, Github, Lightbulb, Menu, Moon, Radio, Search, Sun, Waypoints, X } from 'lucide-react';
 
-function App() {
-  const [activeNodes, setActiveNodes] = useState<Set<string>>(new Set(['conn', 'dns', 'http', 'files', 'ftp', 'ssl', 'x509', 'smtp', 'ssh', 'pe', 'dhcp', 'ntp', 'smb_files', 'smb_mapping', 'dce_rpc', 'kerberos', 'ntlm', 'irc', 'ldap', 'ldap_search', 'postgresql', 'quic', 'rdp', 'traceroute', 'tunnel', 'dpd', 'known_certs', 'known_services', 'software','weird', 'notice', 'capture_loss', 'reporter']));
+type InspectorTab = 'fields' | 'pivots' | 'hunt' | 'wire';
+type Pane = 'logs' | 'graph' | 'inspect';
+
+function useCompact() {
+  const [compact, setCompact] = useState(false);
+  useEffect(() => {
+    const query = window.matchMedia('(max-width: 1180px)');
+    const apply = () => setCompact(query.matches);
+    apply();
+    query.addEventListener('change', apply);
+    return () => query.removeEventListener('change', apply);
+  }, []);
+  return compact;
+}
+
+function useClock() {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  return now;
+}
+
+export default function App() {
+  const { theme, toggle } = useTheme();
+  const compact = useCompact();
+  const now = useClock();
+  const { wire, pulling, progress, refresh } = useZeekWire();
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  const [activeNodes, setActiveNodes] = useState<Set<string>>(() => new Set(CORE_LOG_IDS));
   const [selectedNode, setSelectedNode] = useState<string | null>('conn');
-  const [selectedCategories, setSelectedCategories] = useState<Set<string>>(
-    new Set(categories.map(c => c.id))
-  );
+  const [selectedCategories, setSelectedCategories] = useState<Set<string>>(() => new Set(categories.map(category => category.id)));
   const [searchQuery, setSearchQuery] = useState('');
-  const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [rightPanelView, setRightPanelView] = useState<'fields' | 'pivots' | 'examples'>('fields');
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [tab, setTab] = useState<InspectorTab>('fields');
+  const [pane, setPane] = useState<Pane>('graph');
+  const [armed, setArmed] = useState<ArmedPivot | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [walkIndex, setWalkIndex] = useState(0);
+
+  const graphData = useMemo(
+    () => zeekLogs.filter(log => selectedCategories.has(log.category)),
+    [selectedCategories],
+  );
 
   const filteredLogs = useMemo(() => {
+    const needle = searchQuery.trim().toLowerCase();
     return zeekLogs.filter(log => {
-      // Category filter
       if (!selectedCategories.has(log.category)) return false;
-      
-      // Search filter
-      if (searchQuery) {
-        const query = searchQuery.toLowerCase();
-        const matchesName = log.name.toLowerCase().includes(query);
-        const matchesDescription = log.description.toLowerCase().includes(query);
-        const matchesFields = log.fields.some(field => 
-          field.name.toLowerCase().includes(query) || 
-          field.description.toLowerCase().includes(query)
-        );
-        
-        if (!matchesName && !matchesDescription && !matchesFields) return false;
-      }
-      
-      return true;
+      if (!needle) return true;
+      return log.id.includes(needle)
+        || log.name.toLowerCase().includes(needle)
+        || log.description.toLowerCase().includes(needle)
+        || log.fields.some(field => field.name.toLowerCase().includes(needle) || field.description.toLowerCase().includes(needle));
     });
-  }, [selectedCategories, searchQuery]);
+  }, [searchQuery, selectedCategories]);
 
-  const selectedLogType = selectedNode ? zeekLogs.find(log => log.id === selectedNode) : null;
+  const selectedLog = selectedNode ? zeekLogs.find(log => log.id === selectedNode) ?? null : null;
 
-  const toggleNode = (nodeId: string) => {
-    setActiveNodes(prev => {
-      const newSet = new Set(prev);
-      if (newSet.has(nodeId)) {
-        newSet.delete(nodeId);
-        if (selectedNode === nodeId) {
-          setSelectedNode(null);
+  const steps = useMemo(() => {
+    if (!armed) return [];
+    if (armed.kind === 'field') {
+      if (armed.family === 'time') return [];
+      return orderLogIds(logsInFamily(zeekLogs, armed.family)).map(id => ({
+        id,
+        color: zeekLogs.find(log => log.id === id)?.color ?? '#8ea497',
+      }));
+    }
+    const chain = expandChain(wire?.records ?? [], armed.key, armed.value);
+    const counts = new Map<string, number>();
+    chain.forEach(record => counts.set(record.logId, (counts.get(record.logId) ?? 0) + 1));
+    return orderLogIds(counts.keys()).map(id => ({
+      id,
+      color: zeekLogs.find(log => log.id === id)?.color ?? '#8ea497',
+      count: counts.get(id),
+    }));
+  }, [armed, wire]);
+
+  const focusIds = useMemo(() => {
+    if (armed?.kind === 'field') {
+      if (armed.family === 'time') return null;
+      return new Set(logsInFamily(zeekLogs, armed.family));
+    }
+    if (armed?.kind === 'value') {
+      const chain = expandChain(wire?.records ?? [], armed.key, armed.value);
+      const ids = new Set(chain.map(record => record.logId));
+      if (ids.size > 0) return ids;
+      return new Set(logsInFamily(zeekLogs, armed.key));
+    }
+    const needle = searchQuery.trim().toLowerCase();
+    if (needle.length < 2) return null;
+    const hits = zeekLogs.filter(log =>
+      log.id.includes(needle)
+      || log.name.toLowerCase().includes(needle)
+      || log.fields.some(field => field.name.toLowerCase().includes(needle))
+    );
+    if (hits.length === 0 || hits.length === zeekLogs.length) return null;
+    return new Set(hits.map(log => log.id));
+  }, [armed, wire, searchQuery]);
+
+  const linkLabel = !armed || (armed.kind === 'field' && armed.family === 'time')
+    ? null
+    : armed.kind === 'field' ? armed.field : armed.key;
+
+  const queryText = useMemo(() => {
+    if (!armed) return '';
+    const family: PivotKey = armed.kind === 'field' ? armed.family : armed.key;
+    const ids = steps.length ? steps.map(step => step.id) : [selectedNode ?? 'conn'];
+    return pivotQuery(zeekLogs, family, ids, armed.kind === 'value' ? armed.value : undefined);
+  }, [armed, steps, selectedNode]);
+
+  useEffect(() => {
+    if (!playing || steps.length < 2) return;
+    const id = window.setInterval(() => {
+      setWalkIndex(index => (index + 1) % steps.length);
+    }, 1300);
+    return () => window.clearInterval(id);
+  }, [playing, steps.length]);
+
+  useEffect(() => {
+    if (!playing) return;
+    const step = steps[walkIndex];
+    if (step) setSelectedNode(step.id);
+  }, [playing, walkIndex, steps]);
+
+  useEffect(() => {
+    if (!steps.length) return;
+    setActiveNodes(previous => {
+      let changed = false;
+      const next = new Set(previous);
+      steps.forEach(step => {
+        if (!next.has(step.id)) {
+          next.add(step.id);
+          changed = true;
         }
-      } else {
-        newSet.add(nodeId);
+      });
+      return changed ? next : previous;
+    });
+  }, [steps]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const typing = !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setPaletteOpen(true);
+        return;
       }
-      return newSet;
+      if (event.key === 'Escape') {
+        if (paletteOpen) {
+          setPaletteOpen(false);
+          return;
+        }
+        if (!typing && armed) setArmed(null);
+        return;
+      }
+      if (typing || paletteOpen) return;
+      if (event.key === '/') {
+        event.preventDefault();
+        if (compact) setPane('logs');
+        searchRef.current?.focus();
+      } else if (event.key === '1') setTab('fields');
+      else if (event.key === '2') setTab('pivots');
+      else if (event.key === '3') setTab('hunt');
+      else if (event.key === '4') setTab('wire');
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [armed, compact, paletteOpen]);
+
+  const arm = (pivot: ArmedPivot | null) => {
+    setArmed(pivot);
+    setPlaying(false);
+    setWalkIndex(0);
+  };
+
+  const selectLog = (id: string, inspect = false) => {
+    setSelectedNode(id);
+    setPlaying(false);
+    setActiveNodes(previous => (previous.has(id) ? previous : new Set(previous).add(id)));
+    if (inspect && compact) setPane('inspect');
+  };
+
+  const toggleNode = (id: string) => {
+    setActiveNodes(previous => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
     });
   };
 
   const toggleCategory = (categoryId: string) => {
-    setSelectedCategories(prev => {
-      const newSet = new Set(prev);
-      if (newSet.has(categoryId)) {
-        newSet.delete(categoryId);
-      } else {
-        newSet.add(categoryId);
-      }
-      return newSet;
+    setSelectedCategories(previous => {
+      const next = new Set(previous);
+      if (next.has(categoryId)) next.delete(categoryId);
+      else next.add(categoryId);
+      return next;
     });
   };
 
-  const toggleAllInCategory = (categoryId: string, enable: boolean) => {
-    const categoryLogs = zeekLogs.filter(log => log.category === categoryId);
-    setActiveNodes(prev => {
-      const newSet = new Set(prev);
-      categoryLogs.forEach(log => {
-        if (enable) {
-          newSet.add(log.id);
-        } else {
-          newSet.delete(log.id);
-          if (selectedNode === log.id) {
-            setSelectedNode(null);
-          }
-        }
-      });
-      return newSet;
-    });
+  const armField = (logId: string, fieldName: string) => {
+    const log = zeekLogs.find(item => item.id === logId);
+    if (!log) return;
+    const family = fieldFamily(log, fieldName);
+    selectLog(logId, true);
+    setTab('pivots');
+    if (!family) return;
+    arm({ kind: 'field', field: fieldName, family, label: familyMeta(family).label });
   };
+
+  const armToken = (token: LiveToken) => {
+    arm({
+      kind: 'value',
+      key: token.key,
+      value: token.value,
+      label: familyMeta(token.key).label,
+    });
+    setTab('wire');
+  };
+
+  const utc = now.toLocaleTimeString('en-GB', { timeZone: 'UTC', hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const ct = now.toLocaleTimeString('en-US', { timeZone: 'America/Chicago', hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+  const tabs: { id: InspectorTab; label: string; icon: React.ReactNode }[] = [
+    { id: 'fields', label: 'Fields', icon: <FileText className="w-3.5 h-3.5" /> },
+    { id: 'pivots', label: 'Pivots', icon: <Waypoints className="w-3.5 h-3.5" /> },
+    { id: 'hunt', label: 'Hunt', icon: <Lightbulb className="w-3.5 h-3.5" /> },
+    { id: 'wire', label: 'Wire', icon: <Radio className="w-3.5 h-3.5" /> },
+  ];
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 text-slate-100">
-      {/* Header */}
-      <header className="sticky top-0 z-50 bg-slate-900/80 backdrop-blur border-b border-slate-700">
-        <div className="flex items-center justify-between p-4">
-          <div className="flex items-center space-x-3">
-            <button
-              onClick={() => setSidebarOpen(!sidebarOpen)}
-              className="lg:hidden p-2 text-slate-400 hover:text-slate-300 transition-colors"
-            >
-              {sidebarOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+    <div className="nx-app">
+      <header className="nx-header">
+        <div className="nx-brand">
+          {compact && (
+            <button type="button" className="nx-icon-btn" aria-label="Open sections" onClick={() => setPane(pane === 'logs' ? 'graph' : 'logs')}>
+              {pane === 'logs' ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
             </button>
-            <div className="flex items-center space-x-3">
-              <div className="p-2 bg-gradient-to-br from-blue-500 to-purple-600 rounded-xl">
-                <Database className="w-6 h-6 text-white" />
-              </div>
-              <div>
-                <h1 className="text-xl font-bold text-slate-100">Zeek Logs Dictionary</h1>
-                <p className="text-sm text-slate-400">Interactive Network Security Monitor Log Reference</p>
-              </div>
-            </div>
+          )}
+          <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">
+            <rect x="1.5" y="1.5" width="25" height="25" rx="8" fill="var(--accent-dim)" stroke="var(--accent)" />
+            <circle cx="14" cy="14" r="3.2" fill="var(--accent)" />
+            <circle cx="14" cy="14" r="7.2" fill="none" stroke="var(--accent)" strokeOpacity="0.75" />
+          </svg>
+          <div className="min-w-0">
+            <h1>ZEEK DICTIONARY</h1>
+            <p>Pivot the logs. Pull the book.</p>
           </div>
-          
-          <div className="flex items-center space-x-3">
-            <a
-              href="https://docs.zeek.org/en/master/logs/index.html"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex items-center space-x-2 px-3 py-2 text-sm bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-lg transition-colors"
-            >
-              <ExternalLink className="w-4 h-4" />
-              <span className="hidden sm:inline">Official Docs</span>
-            </a>
-            <a
-              href="https://github.com"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="p-2 text-slate-400 hover:text-slate-300 transition-colors"
-            >
-              <Github className="w-5 h-5" />
-            </a>
+        </div>
+
+        <div className="nx-header-actions">
+          <div className="nx-clock" aria-label="Current time">
+            <span><b>{utc}</b> UTC</span>
+            <span><b>{ct}</b> CT</span>
           </div>
+          <button type="button" className={`nx-btn ${wire?.source === 'live' && !pulling ? 'is-on' : ''}`} onClick={() => { setTab('wire'); if (compact) setPane('inspect'); }}>
+            <span className={`nx-pulse-dot ${wire?.source === 'excerpt' ? 'is-warn' : ''}`} />
+            <span className="hidden sm:inline">{pulling ? 'Syncing' : wire?.version ? `Zeek ${wire.version}` : 'Wire'}</span>
+          </button>
+          <button type="button" className="nx-btn" onClick={() => setPaletteOpen(true)}>
+            <Search className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">Jump</span>
+            <kbd className="nx-kbd hidden md:inline">⌘K</kbd>
+          </button>
+          <a className="nx-icon-btn" href="https://docs.zeek.org/en/current/reference/logs/index.html" target="_blank" rel="noreferrer" aria-label="Book of Zeek logs">
+            <ExternalLink className="w-4 h-4" />
+          </a>
+          <a className="nx-icon-btn" href="https://github.com/tylerjhill/zeek_data_dictionary" target="_blank" rel="noreferrer" aria-label="GitHub repository">
+            <Github className="w-4 h-4" />
+          </a>
+          <button type="button" className="nx-icon-btn" onClick={toggle} aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}>
+            {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          </button>
         </div>
       </header>
 
-      <div className="flex h-[calc(100vh-73px)]">
-        {/* Sidebar */}
-        <motion.div
-          initial={false}
-          animate={{ 
-            x: sidebarOpen ? 0 : -384,
-            width: sidebarOpen ? 384 : 0
-          }}
-          className="lg:animate-none lg:x-0 lg:w-96 fixed lg:relative z-40 h-full bg-slate-900/95 backdrop-blur border-r border-slate-700 overflow-hidden"
-        >
-          <div className="w-96 h-full flex flex-col">
-            {/* Search */}
-            <div className="p-4 border-b border-slate-700">
-              <SearchBar onSearch={setSearchQuery} />
-            </div>
-
-            {/* Category Filters */}
-            <div className="p-4 border-b border-slate-700">
-              <CategoryFilter
-                selectedCategories={selectedCategories}
-                onCategoryToggle={toggleCategory}
-              />
-            </div>
-
-            {/* Log Types */}
-            <div className="flex-1 overflow-y-auto p-4 space-y-4">
-              <div className="flex items-center justify-between mb-4">
-                <h3 className="text-sm font-medium text-slate-300">
-                  Log Types ({filteredLogs.length})
-                </h3>
-                <div className="text-xs text-slate-400">
-                  {activeNodes.size} active
-                </div>
-              </div>
-
-              {categories.map(category => {
-                const categoryLogs = filteredLogs.filter(log => log.category === category.id);
-                if (categoryLogs.length === 0) return null;
-
-                const activeCategoryLogs = categoryLogs.filter(log => activeNodes.has(log.id));
-                const allActive = activeCategoryLogs.length === categoryLogs.length;
-                const someActive = activeCategoryLogs.length > 0;
-
-                return (
-                  <div key={category.id} className="space-y-3">
-                    <div className="flex items-center justify-between">
-                      <h4 className="text-sm font-medium" style={{ color: category.color }}>
-                        {category.name} ({categoryLogs.length})
-                      </h4>
-                      <button
-                        onClick={() => toggleAllInCategory(category.id, !allActive)}
-                        className={`
-                          text-xs px-2 py-1 rounded transition-colors
-                          ${someActive 
-                            ? 'bg-blue-500/20 text-blue-400 border border-blue-500/30' 
-                            : 'bg-slate-700 text-slate-400 border border-slate-600 hover:border-slate-500'
-                          }
-                        `}
-                      >
-                        {allActive ? 'Disable All' : 'Enable All'}
-                      </button>
-                    </div>
-                    
-                    <div className="space-y-3">
-                      {categoryLogs.map(logType => (
-                        <LogTypeCard
-                          key={logType.id}
-                          logType={logType}
-                          isActive={activeNodes.has(logType.id)}
-                          onToggle={toggleNode}
-                          isSelected={selectedNode === logType.id}
-                          onSelect={setSelectedNode}
-                        />
-                      ))}
-                    </div>
-                  </div>
-                );
-              })}
-
-              {filteredLogs.length === 0 && (
-                <div className="text-center py-12">
-                  <Database className="w-12 h-12 text-slate-400 mx-auto mb-3" />
-                  <p className="text-slate-400">No log types match your criteria</p>
-                </div>
-              )}
-            </div>
+      <div className={`nx-body ${compact ? `is-${pane}` : ''}`}>
+        <aside className="nx-side">
+          <div className="p-3 border-b space-y-3" style={{ borderColor: 'var(--line)' }}>
+            <SearchBar onSearch={setSearchQuery} inputRef={searchRef} />
+            <CategoryFilter selectedCategories={selectedCategories} onCategoryToggle={toggleCategory} />
           </div>
-        </motion.div>
+          <div className="px-3 pt-3 flex items-center justify-between">
+            <span className="nx-kicker">{filteredLogs.length} logs</span>
+            <span className="text-[11px] nx-muted">{activeNodes.size} on graph</span>
+          </div>
+          <div className="flex-1 overflow-auto nx-scroll px-2 pb-4">
+            {categories.map(category => {
+              const logs = filteredLogs.filter(log => log.category === category.id);
+              if (logs.length === 0) return null;
+              return (
+                <section key={category.id} className="mt-3">
+                  <h2 className="px-2 mb-1 text-[11px] font-semibold tracking-wide" style={{ color: category.color }}>
+                    {category.name}
+                  </h2>
+                  {logs.map((log, index) => {
+                    const needle = searchQuery.trim().toLowerCase();
+                    const named = !needle || log.id.includes(needle) || log.name.toLowerCase().includes(needle) || log.description.toLowerCase().includes(needle);
+                    const fieldHit = named ? undefined : log.fields.find(field => field.name.toLowerCase().includes(needle) || field.description.toLowerCase().includes(needle))?.name;
+                    return (
+                      <LogTypeCard
+                        key={log.id}
+                        logType={log}
+                        isActive={activeNodes.has(log.id)}
+                        isSelected={selectedNode === log.id}
+                        onToggle={toggleNode}
+                        onSelect={id => selectLog(id, true)}
+                        fieldHit={fieldHit}
+                        delay={index}
+                      />
+                    );
+                  })}
+                </section>
+              );
+            })}
+            {filteredLogs.length === 0 && <p className="text-center text-sm nx-muted py-12">No logs match.</p>}
+          </div>
+        </aside>
 
-        {/* Overlay for mobile */}
-        {sidebarOpen && (
-          <div 
-            className="lg:hidden fixed inset-0 bg-black/50 z-30"
-            onClick={() => setSidebarOpen(false)}
+        <div className="nx-stage-wrap">
+          <GraphVisualization
+            data={graphData}
+            activeNodes={activeNodes}
+            selectedNode={selectedNode}
+            focusIds={focusIds}
+            linkLabel={linkLabel}
+            onNodeClick={id => {
+              setSelectedNode(id);
+              setPlaying(false);
+            }}
+            onIsolate={id => {
+              const log = zeekLogs.find(item => item.id === id);
+              if (!log) return;
+              const neighborhood = [id, ...log.relatedLogs.filter(related => zeekLogs.some(item => item.id === related))];
+              setActiveNodes(new Set(neighborhood));
+              setSelectedNode(id);
+              setPlaying(false);
+            }}
+            onShowCore={() => setActiveNodes(new Set(CORE_LOG_IDS))}
+            onShowAll={() => setActiveNodes(new Set(zeekLogs.map(log => log.id)))}
+            onShowNone={() => setActiveNodes(new Set())}
           />
-        )}
-
-        {/* Main Content */}
-        <div className="flex-1 flex">
-          {/* Graph Visualization */}
-          <div className="flex-1 relative">
-            <GraphVisualization
-              data={zeekLogs}
-              activeNodes={activeNodes}
-              onNodeClick={setSelectedNode}
-              selectedNode={selectedNode}
-            />
-            
-            {/* Graph Controls */}
-            {/* Graph controls are now handled within GraphVisualization component */}
-          </div>
-
-          {/* Field Details Panel */}
-          <div className="w-96 border-l border-slate-700 bg-slate-900/50 backdrop-blur flex flex-col">
-            {/* Panel Tabs */}
-            <div className="flex border-b border-slate-700">
-              <button
-                onClick={() => setRightPanelView('fields')}
-                className={`
-                  flex-1 flex items-center justify-center space-x-2 py-3 px-4 text-sm font-medium transition-colors
-                  ${rightPanelView === 'fields'
-                    ? 'bg-slate-800 text-slate-100 border-b-2 border-blue-500'
-                    : 'text-slate-400 hover:text-slate-300 hover:bg-slate-800/50'
-                  }
-                `}
-              >
-                <FileText className="w-4 h-4" />
-                <span>Fields</span>
-              </button>
-              <button
-                onClick={() => setRightPanelView('pivots')}
-                className={`
-                  flex-1 flex items-center justify-center space-x-2 py-3 px-4 text-sm font-medium transition-colors
-                  ${rightPanelView === 'pivots'
-                    ? 'bg-slate-800 text-slate-100 border-b-2 border-blue-500'
-                    : 'text-slate-400 hover:text-slate-300 hover:bg-slate-800/50'
-                  }
-                `}
-              >
-                <Link2 className="w-4 h-4" />
-                <span>Pivots</span>
-              </button>
-              <button
-                onClick={() => setRightPanelView('examples')}
-                className={`
-                  flex-1 flex items-center justify-center space-x-2 py-3 px-4 text-sm font-medium transition-colors
-                  ${rightPanelView === 'examples'
-                    ? 'bg-slate-800 text-slate-100 border-b-2 border-blue-500'
-                    : 'text-slate-400 hover:text-slate-300 hover:bg-slate-800/50'
-                  }
-                `}
-              >
-                <Lightbulb className="w-4 h-4" />
-                <span>Examples</span>
-              </button>
-            </div>
-
-            {/* Panel Content */}
-            <div className="flex-1">
-              {rightPanelView === 'fields' && <FieldDetails logType={selectedLogType} />}
-              {rightPanelView === 'pivots' && (
-                <PivotPanel 
-                  logType={selectedLogType} 
-                  allLogTypes={zeekLogs}
-                  onLogTypeSelect={setSelectedNode}
-                />
-              )}
-              {rightPanelView === 'examples' && (
-                <CorrelationExamples 
-                  logType={selectedLogType} 
-                  allLogTypes={zeekLogs}
-                />
-              )}
-            </div>
-          </div>
+          <PivotDock
+            armed={armed}
+            steps={steps}
+            activeId={selectedNode}
+            playing={playing}
+            query={queryText}
+            onTogglePlay={() => {
+              setPlaying(value => !value);
+              if (!playing && steps[walkIndex]) setSelectedNode(steps[walkIndex].id);
+            }}
+            onClear={() => arm(null)}
+            onPick={id => {
+              setPlaying(false);
+              setSelectedNode(id);
+              setWalkIndex(Math.max(0, steps.findIndex(step => step.id === id)));
+            }}
+          />
         </div>
+
+        <aside className="nx-inspector">
+          <div className="nx-tabs">
+            {tabs.map(item => (
+              <button
+                key={item.id}
+                type="button"
+                className={`nx-tab ${tab === item.id ? 'is-on' : ''}`}
+                onClick={() => setTab(item.id)}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+                {tab === item.id && <motion.span layoutId="inspector-tab" className="nx-tab-bar" />}
+              </button>
+            ))}
+          </div>
+          <div className="flex-1 min-h-0 overflow-hidden">
+            {tab === 'fields' && <FieldDetails logType={selectedLog} armed={armed} onArm={arm} />}
+            {tab === 'pivots' && (
+              <PivotPanel
+                logType={selectedLog}
+                allLogTypes={zeekLogs}
+                armed={armed}
+                onArm={arm}
+                onLogTypeSelect={id => selectLog(id, true)}
+                onWalk={() => {
+                  setPlaying(true);
+                  setWalkIndex(0);
+                }}
+              />
+            )}
+            {tab === 'hunt' && (
+              <CorrelationExamples
+                logType={selectedLog}
+                allLogTypes={zeekLogs}
+                onArmUid={() => {
+                  const log = selectedLog;
+                  if (!log || !log.fields.some(field => field.name === 'uid')) return;
+                  arm({ kind: 'field', field: 'uid', family: 'uid', label: familyMeta('uid').label });
+                  setTab('pivots');
+                }}
+              />
+            )}
+            {tab === 'wire' && (
+              <LiveFeed
+                wire={wire}
+                pulling={pulling}
+                progress={progress}
+                armed={armed}
+                onRefresh={refresh}
+                onPivot={armToken}
+                onSelectLog={id => selectLog(id, false)}
+              />
+            )}
+          </div>
+        </aside>
       </div>
+
+      {compact && (
+        <nav className="nx-bottom">
+          <button type="button" className={pane === 'logs' ? 'is-on' : ''} onClick={() => setPane('logs')}>Logs</button>
+          <button type="button" className={pane === 'graph' ? 'is-on' : ''} onClick={() => setPane('graph')}>Graph</button>
+          <button type="button" className={pane === 'inspect' ? 'is-on' : ''} onClick={() => setPane('inspect')}>Detail</button>
+        </nav>
+      )}
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        onSelectLog={id => selectLog(id, true)}
+        onSelectField={armField}
+        onShowCore={() => setActiveNodes(new Set(CORE_LOG_IDS))}
+        onShowAll={() => setActiveNodes(new Set(zeekLogs.map(log => log.id)))}
+        onClearPivot={() => arm(null)}
+        pivotArmed={!!armed}
+      />
     </div>
   );
 }
-
-export default App;

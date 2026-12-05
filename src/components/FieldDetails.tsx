@@ -1,211 +1,143 @@
-import React, { useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { ZeekLogType, ZeekField } from '../data/zeekLogs';
-import { Search, Filter, FileText, Copy, Check } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
+import { ZeekField, ZeekLogType } from '../data/zeekLogs';
+import { ArmedPivot, fieldFamily, familyMeta } from '../lib/pivots';
+import { docUrlFor } from '../lib/liveLogs';
+import { CopyButton } from './CopyButton';
+import { ExternalLink, Filter, Search, Waypoints } from 'lucide-react';
 
 interface FieldDetailsProps {
   logType: ZeekLogType | null;
+  armed: ArmedPivot | null;
+  onArm: (pivot: ArmedPivot) => void;
 }
 
-const getTypeColor = (type: string) => {
-  const colors: { [key: string]: string } = {
-    'time': 'text-blue-400 bg-blue-400/10 border-blue-400/20',
-    'string': 'text-green-400 bg-green-400/10 border-green-400/20',
-    'addr': 'text-purple-400 bg-purple-400/10 border-purple-400/20',
-    'port': 'text-yellow-400 bg-yellow-400/10 border-yellow-400/20',
-    'count': 'text-orange-400 bg-orange-400/10 border-orange-400/20',
-    'bool': 'text-pink-400 bg-pink-400/10 border-pink-400/20',
-    'interval': 'text-cyan-400 bg-cyan-400/10 border-cyan-400/20',
-    'enum': 'text-indigo-400 bg-indigo-400/10 border-indigo-400/20',
-    'vector': 'text-red-400 bg-red-400/10 border-red-400/20',
-    'set': 'text-emerald-400 bg-emerald-400/10 border-emerald-400/20',
-    'record': 'text-violet-400 bg-violet-400/10 border-violet-400/20'
+const typeColor = (type: string) => {
+  const colors: Record<string, string> = {
+    time: 'text-sky-400',
+    string: 'text-emerald-400',
+    addr: 'text-violet-400',
+    port: 'text-amber-400',
+    count: 'text-orange-400',
+    bool: 'text-pink-400',
+    interval: 'text-cyan-400',
+    enum: 'text-indigo-400',
+    vector: 'text-rose-400',
+    set: 'text-teal-400',
+    record: 'text-fuchsia-400',
+    double: 'text-lime-400',
   };
-  return colors[type] || 'text-slate-400 bg-slate-400/10 border-slate-400/20';
+  return colors[type] ?? 'nx-muted';
 };
 
-export const FieldDetails: React.FC<FieldDetailsProps> = ({ logType }) => {
+export const FieldDetails: React.FC<FieldDetailsProps> = ({ logType, armed, onArm }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [showOptional, setShowOptional] = useState(true);
-  const [copiedField, setCopiedField] = useState<string | null>(null);
+
+  const filtered = useMemo(() => {
+    if (!logType) return [];
+    const needle = searchTerm.trim().toLowerCase();
+    return logType.fields.filter(field => {
+      const matches = !needle || field.name.toLowerCase().includes(needle) || field.description.toLowerCase().includes(needle);
+      return matches && (showOptional || !field.optional);
+    });
+  }, [logType, searchTerm, showOptional]);
 
   if (!logType) {
     return (
-      <div className="h-full flex items-center justify-center">
-        <div className="text-center">
-          <FileText className="w-16 h-16 text-slate-400 mx-auto mb-4" />
-          <h3 className="text-lg font-medium text-slate-300 mb-2">
-            Select a Log Type
-          </h3>
-          <p className="text-sm text-slate-400">
-            Choose a log type from the sidebar to view its field details
-          </p>
+      <div className="h-full flex items-center justify-center p-8 text-center">
+        <div>
+          <div className="nx-kicker mb-2">Fields</div>
+          <p className="nx-dim">Select a log to read its columns.</p>
         </div>
       </div>
     );
   }
 
-  const filteredFields = logType.fields.filter(field => {
-    const matchesSearch = field.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                         field.description.toLowerCase().includes(searchTerm.toLowerCase());
-    const matchesOptional = showOptional || !field.optional;
-    return matchesSearch && matchesOptional;
-  });
-
-  const copyToClipboard = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedField(text);
-      setTimeout(() => setCopiedField(null), 2000);
-    } catch (err) {
-      console.error('Failed to copy:', err);
-    }
-  };
-
   return (
-    <div className="h-full flex flex-col">
-      {/* Header */}
-      <div className="p-6 border-b border-slate-700">
-        <div className="flex items-center space-x-3 mb-4">
-          <div 
-            className="p-3 rounded-xl"
-            style={{ backgroundColor: `${logType.color}20` }}
-          >
-            <FileText 
-              className="w-6 h-6" 
-              style={{ color: logType.color }} 
-            />
-          </div>
+    <div className="h-full min-h-0 flex flex-col">
+      <div className="p-4 border-b" style={{ borderColor: 'var(--line)' }}>
+        <div className="flex items-start justify-between gap-3">
           <div>
-            <h2 className="text-xl font-bold text-slate-100">{logType.name}</h2>
-            <p className="text-sm text-slate-400">{logType.category} • {logType.fields.length} fields</p>
+            <div className="nx-kicker">Fields</div>
+            <h2 className="text-lg font-semibold mt-1">{logType.id}.log</h2>
+            <p className="text-sm nx-muted mt-1">{logType.description}</p>
           </div>
+          <a className="nx-icon-btn" href={docUrlFor(logType.id)} target="_blank" rel="noreferrer" aria-label="Open in the Book of Zeek">
+            <ExternalLink className="w-4 h-4" />
+          </a>
         </div>
-        
-        <p className="text-slate-300 mb-4">{logType.description}</p>
-
-        {/* Search and Filters */}
-        <div className="flex flex-col sm:flex-row gap-3">
+        <div className="flex gap-2 mt-3">
           <div className="relative flex-1">
-            <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-slate-400" />
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 nx-muted" />
             <input
-              type="text"
-              placeholder="Search fields..."
               value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="w-full pl-10 pr-4 py-2 bg-slate-800 border border-slate-600 rounded-lg text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+              onChange={event => setSearchTerm(event.target.value)}
+              placeholder="Filter fields"
+              className="nx-input"
+              style={{ height: 36 }}
+              aria-label="Filter fields"
             />
           </div>
-          
-          <button
-            onClick={() => setShowOptional(!showOptional)}
-            className={`
-              flex items-center space-x-2 px-4 py-2 rounded-lg border transition-colors
-              ${showOptional 
-                ? 'bg-blue-500/20 border-blue-500/30 text-blue-400' 
-                : 'bg-slate-800 border-slate-600 text-slate-400 hover:border-slate-500'
-              }
-            `}
-          >
-            <Filter className="w-4 h-4" />
-            <span className="text-sm">Optional Fields</span>
+          <button type="button" className={`nx-btn ${showOptional ? 'is-on' : ''}`} onClick={() => setShowOptional(value => !value)}>
+            <Filter className="w-3.5 h-3.5" />
+            Optional
           </button>
         </div>
       </div>
 
-      {/* Fields List */}
-      <div className="flex-1 overflow-y-auto p-6 space-y-4">
+      <div className="flex-1 overflow-auto nx-scroll p-3 space-y-2">
         <AnimatePresence mode="popLayout">
-          {filteredFields.map((field: ZeekField, index) => (
-            <motion.div
-              key={field.name}
-              layout
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -20 }}
-              transition={{ duration: 0.2, delay: index * 0.02 }}
-              className="bg-slate-800/50 backdrop-blur rounded-xl border border-slate-700 hover:border-slate-600 transition-all duration-200 overflow-hidden"
-            >
-              <div className="p-4">
-                <div className="flex items-start justify-between mb-3">
-                  <div className="flex items-center space-x-3">
-                    <code className="font-mono text-sm text-slate-100 bg-slate-900/50 px-2 py-1 rounded">
-                      {field.name}
-                    </code>
-                    {field.optional && (
-                      <span className="text-xs bg-amber-500/20 text-amber-400 px-2 py-1 rounded-full border border-amber-500/30">
-                        Optional
-                      </span>
-                    )}
+          {filtered.map((field: ZeekField) => {
+            const family = fieldFamily(logType, field.name);
+            const armedHere = !!family && armed?.kind === 'field' && armed.family === family;
+            return (
+              <motion.article
+                layout
+                key={field.name}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0 }}
+                className={`nx-card p-3 ${armedHere ? 'is-armed' : ''}`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <code className="nx-mono text-sm">{field.name}</code>
+                      <span className={`nx-mono text-[11px] ${typeColor(field.type)}`}>{field.type}</span>
+                      {field.optional && <span className="text-[10px] nx-muted uppercase tracking-wider">optional</span>}
+                    </div>
+                    <p className="text-sm nx-dim mt-1.5 leading-relaxed">{field.description}</p>
                   </div>
-                  
-                  <div className="flex items-center space-x-2">
-                    <span className={`text-xs font-mono px-2 py-1 rounded border ${getTypeColor(field.type)}`}>
-                      {field.type}
-                    </span>
-                    <button
-                      onClick={() => copyToClipboard(field.name)}
-                      className="p-1 text-slate-400 hover:text-slate-300 transition-colors"
-                      title="Copy field name"
-                    >
-                      {copiedField === field.name ? (
-                        <Check className="w-4 h-4 text-green-400" />
-                      ) : (
-                        <Copy className="w-4 h-4" />
-                      )}
-                    </button>
+                  <div className="flex items-center gap-1">
+                    {family && (
+                      <button
+                        type="button"
+                        className={`nx-icon-btn ${armedHere ? 'is-on' : ''}`}
+                        aria-label={`Pivot on ${field.name}`}
+                        title={familyMeta(family).label}
+                        onClick={() => onArm({
+                          kind: 'field',
+                          field: field.name,
+                          family,
+                          label: familyMeta(family).label,
+                        })}
+                      >
+                        <Waypoints className="w-4 h-4" />
+                      </button>
+                    )}
+                    <CopyButton text={field.name} label={`Copy ${field.name}`} />
                   </div>
                 </div>
-                
-                <p className="text-sm text-slate-300 leading-relaxed">
-                  {field.description}
-                </p>
-              </div>
-            </motion.div>
-          ))}
+              </motion.article>
+            );
+          })}
         </AnimatePresence>
-
-        {filteredFields.length === 0 && (
-          <div className="text-center py-12">
-            <Search className="w-12 h-12 text-slate-400 mx-auto mb-3" />
-            <p className="text-slate-400">No fields match your search criteria</p>
-          </div>
-        )}
+        {filtered.length === 0 && <p className="text-center text-sm nx-muted py-10">No fields match.</p>}
       </div>
-
-      {/* Summary Footer */}
-      <div className="p-6 border-t border-slate-700 bg-slate-800/30">
-        <div className="flex items-center justify-between text-sm">
-          <div className="flex items-center space-x-4">
-            <span className="text-slate-300">
-              <span className="font-medium">{filteredFields.length}</span> of {logType.fields.length} fields
-            </span>
-            <span className="text-slate-400">
-              {logType.fields.filter(f => !f.optional).length} required
-            </span>
-          </div>
-          
-          {logType.relatedLogs.length > 0 && (
-            <div className="flex items-center space-x-2">
-              <span className="text-slate-400">Related:</span>
-              <div className="flex space-x-1">
-                {logType.relatedLogs.slice(0, 3).map(relatedId => (
-                  <span
-                    key={relatedId}
-                    className="text-xs bg-slate-700 text-slate-300 px-2 py-1 rounded"
-                  >
-                    {relatedId}
-                  </span>
-                ))}
-                {logType.relatedLogs.length > 3 && (
-                  <span className="text-xs text-slate-400">
-                    +{logType.relatedLogs.length - 3} more
-                  </span>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
+      <div className="px-4 py-3 border-t text-xs nx-muted flex justify-between" style={{ borderColor: 'var(--line)' }}>
+        <span>{filtered.length} of {logType.fields.length}</span>
+        <span>{logType.fields.filter(field => !field.optional).length} required</span>
       </div>
     </div>
   );
